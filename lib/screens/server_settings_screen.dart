@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 
 import '../services/pocketbase_service.dart';
@@ -7,12 +6,11 @@ class ServerSettingsScreen extends StatefulWidget {
   const ServerSettingsScreen({super.key});
 
   @override
-  State<ServerSettingsScreen> createState() =>
-      _ServerSettingsScreenState();
+  State<ServerSettingsScreen> createState() => _ServerSettingsScreenState();
 }
 
 class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
-  late final TextEditingController ipController;
+  late final TextEditingController urlController;
 
   bool isSaving = false;
   String? errorMessage;
@@ -22,11 +20,10 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
   void initState() {
     super.initState();
 
-    final currentUrl = Uri.parse(PocketBaseService.pb.baseURL);
-    ipController = TextEditingController(text: currentUrl.host);
+    urlController = TextEditingController(text: PocketBaseService.pb.baseURL);
   }
 
-  Future<void> saveIp() async {
+  Future<void> saveUrl() async {
     if (isSaving) return;
 
     setState(() {
@@ -36,12 +33,13 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
     });
 
     try {
-      await PocketBaseService.saveServerIp(ipController.text);
+      await PocketBaseService.saveServerUrl(urlController.text);
 
       if (!mounted) return;
 
       setState(() {
-        successMessage = 'Връзката е успешна. IP адресът е запазен.';
+        urlController.text = PocketBaseService.pb.baseURL;
+        successMessage = 'Връзката е успешна. Адресът на сървъра е запазен.';
       });
     } catch (error) {
       if (!mounted) return;
@@ -58,16 +56,14 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
 
   @override
   void dispose() {
-    ipController.dispose();
+    urlController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Настройки на сървъра'),
-      ),
+      appBar: AppBar(title: const Text('Настройки на сървъра')),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -82,34 +78,31 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
               SelectableText(PocketBaseService.pb.baseURL),
               const SizedBox(height: 32),
               TextField(
-                controller: ipController,
+                controller: urlController,
                 enabled: !isSaving,
                 keyboardType: TextInputType.url,
                 autocorrect: false,
                 decoration: const InputDecoration(
-                  labelText: 'IP адрес на сървъра',
-                  hintText: '192.168.100.46',
+                  labelText: 'Адрес на сървъра',
+                  hintText: 'https://oneplus-enchilada.tailb36676.ts.net',
                   prefixIcon: Icon(Icons.dns_outlined),
                   border: OutlineInputBorder(),
-                  helperText: 'Портът е 8090',
+                  helperText: 'Пълен HTTP/HTTPS адрес или IPv4 адрес за локалната мрежа.',
+                  helperMaxLines: 2,
                 ),
               ),
               const SizedBox(height: 24),
               FilledButton.icon(
-                onPressed: isSaving ? null : saveIp,
+                onPressed: isSaving ? null : saveUrl,
                 icon: isSaving
                     ? const SizedBox(
-                  height: 20,
-                  width: 20,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                  ),
-                )
+                        height: 20,
+                        width: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
                     : const Icon(Icons.save_outlined),
                 label: Text(
-                  isSaving
-                      ? 'Проверка на връзката...'
-                      : 'Провери и запази',
+                  isSaving ? 'Проверка на връзката...' : 'Провери и запази',
                 ),
               ),
               if (successMessage != null) ...[
@@ -125,9 +118,7 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
                 const SizedBox(height: 20),
                 Text(
                   errorMessage!,
-                  style: TextStyle(
-                    color: Theme.of(context).colorScheme.error,
-                  ),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
             ],

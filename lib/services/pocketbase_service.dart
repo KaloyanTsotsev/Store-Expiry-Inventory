@@ -1,74 +1,211 @@
 import 'dart:convert';
+import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:pocketbase/pocketbase.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/expiry_batch.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+
 class PocketBaseService {
   static const String defaultServerUrl = String.fromEnvironment(
     'POCKETBASE_URL',
-    defaultValue: 'http://192.168.100.46:8090',
+    defaultValue: 'https://oneplus-enchilada.tailb36676.ts.net',
   );
 
   static PocketBase pb = PocketBase(defaultServerUrl);
 
+  static String serverSettingsErrorMessage(Object error) {
+    if (error is PlatformException || error is MissingPluginException) {
+      return 'Настройките не могат да бъдат записани. Обновете приложението и опитайте отново.';
+    }
+    if (error is TimeoutException) {
+      return 'Сървърът не отговори навреме. Проверете връзката и опитайте отново.';
+    }
+    if (error is SocketException || error is http.ClientException) {
+      return 'Няма връзка със сървъра. Проверете адреса, мрежата и Tailscale.';
+    }
+    return 'Неуспешна проверка или запис. Проверете адреса и опитайте отново.';
+  }
+
+  static void logServerSettingsError(Object error, StackTrace stack) {
+    // Native plugin diagnostics belong in adb logcat, never in the form.
+    // No credentials or auth headers are passed to the health-check client.
+    debugPrint('storeflow.server_settings: $error');
+    debugPrintStack(stackTrace: stack);
+  }
+
+  static const serverUrlPreferenceKey = 'pocketbase_server_url';
+  static Future<void>? _serverUpdate;
+
   static Future<void> initialize() async {
     final prefs = await SharedPreferences.getInstance();
 
-    final savedUrl = prefs.getString('pocketbase_server_url');
-
-    final url = savedUrl ?? defaultServerUrl;
-
-    pb = PocketBase(url);
+    final savedUrl = prefs.getString(serverUrlPreferenceKey);
+    // Retain valid legacy overrides. The build default applies only when no
+    // usable override exists; never rewrite/delete local settings on startup.
+    var url = normalizeServerUrl(defaultServerUrl);
+    if (savedUrl != null) {
+      try {
+        url = normalizeServerUrl(savedUrl);
+      } on FormatException {
+        debugPrint(
+          'Invalid saved server URL; using the configured build default.',
+        );
+      }
+    }
+    _activateServerUrl(url);
   }
 
-  static Future<void> saveServerIp(String ipAddress) async {
-    final ip = ipAddress.trim();
+  static bool _isIpv4(String host) {
+    final parts = host.split('.');
+    return parts.length == 4 &&
+        parts.every((part) {
+          final value = int.tryParse(part);
+          return value != null &&
+              value >= 0 &&
+              value <= 255 &&
+              value.toString() == part;
+        });
+  }
 
-    final parts = ip.split('.');
-
-    if (parts.length != 4 ||
-        parts.any((part) {
-          final number = int.tryParse(part);
-          return part.isEmpty ||
-              number == null ||
-              number < 0 ||
-              number > 255 ||
-              number.toString() != part;
-        })) {
-      throw const FormatException('Въведете валиден IPv4 адрес.');
-    }
-
-    final newUrl = 'http://$ip:8090';
-
-    // Проверяваме новия сървър, преди да запазим адреса.
-    final testClient = PocketBase(newUrl);
-
-    final response = await testClient
-        .send<Map<String, dynamic>>('/api/health')
-        .timeout(const Duration(seconds: 8));
-
-    if (response['code'] != 200) {
-      throw StateError('Сървърът не потвърди успешна връзка.');
-    }
-
-    // Запазваме адреса само след успешна проверка.
-    final prefs = await SharedPreferences.getInstance();
-
-    final saved = await prefs.setString(
-      'pocketbase_server_url',
-      newUrl,
+  static String normalizeServerUrl(String input) {
+    const invalid = FormatException(
+      'Въведете IPv4 адрес или пълен HTTP/HTTPS адрес без потребител, път, query или fragment.',
     );
-
-    if (!saved) {
-      throw StateError('IP адресът не можа да бъде запазен.');
+    var text = input.trim();
+    if (text.isEmpty || RegExp(r'[\s\\\x00-\x1f\x7f]').hasMatch(text)) {
+      throw invalid;
     }
+    if (_isIpv4(text)) text = 'http://$text:8090';
+    final uri = Uri.tryParse(text);
+    if (uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.authority.contains('@') ||
+        uri.authority.contains('%') ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      throw invalid;
+    }
+    // Check the raw suffix as Uri can normalize /.. into an apparently safe /.
+    final authorityStart = text.indexOf('://') + 3;
+    if (authorityStart < 3) throw invalid;
+    final slash = text.indexOf('/', authorityStart);
+    if (slash >= 0 && text.substring(slash) != '/') throw invalid;
+    final authority = slash < 0
+        ? text.substring(authorityStart)
+        : text.substring(authorityStart, slash);
+    if (authority.contains('@') || authority.contains('%')) throw invalid;
+    final port = RegExp(r':([0-9]+)$').firstMatch(authority);
+    if (authority.endsWith(':') ||
+        (port != null &&
+            (int.tryParse(port.group(1)!) == null ||
+                int.parse(port.group(1)!) < 1 ||
+                int.parse(port.group(1)!) > 65535))) {
+      throw invalid;
+    }
+    if (uri.port < 1 || uri.port > 65535) throw invalid;
+    final host = uri.host.replaceAll('[', '').replaceAll(']', '');
+    if (host.contains(':')) {
+      if (InternetAddress.tryParse(host)?.type != InternetAddressType.IPv6) {
+        throw invalid;
+      }
+    } else if (RegExp(r'^[0-9.]+$').hasMatch(host)) {
+      if (!_isIpv4(host)) throw invalid;
+    } else {
+      final labels = host.split('.');
+      if (host.length > 253 ||
+          labels.any(
+            (label) =>
+                !RegExp(r'^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$')
+                    .hasMatch(label),
+          )) {
+        throw invalid;
+      }
+    }
+    // Preserve an explicitly supplied port, including :443, instead of using
+    // Uri.origin (which canonicalizes default ports away).
+    return slash < 0 ? text : text.substring(0, slash);
+  }
 
-    // При смяна на сървъра изчистваме старата сесия.
-    if (pb.baseURL != newUrl) {
+  static Future<void> saveServerUrl(
+    String input, {
+    @visibleForTesting http.Client? healthClient,
+    @visibleForTesting Duration healthTimeout = const Duration(seconds: 8),
+    @visibleForTesting SharedPreferences? preferences,
+  }) async {
+    final newUrl = normalizeServerUrl(input);
+    final operation = (_serverUpdate ?? Future<void>.value())
+        .catchError((Object _) {})
+        .then<void>((_) async {
+          final client = healthClient ?? http.Client();
+          try {
+            await (() async {
+              final request = http.Request(
+                'GET',
+                Uri.parse('$newUrl/api/health'),
+              )..followRedirects = false;
+              // A separate client sends no existing PocketBase auth to the candidate.
+              final response = await http.Response.fromStream(
+                await client.send(request),
+              );
+              if (response.statusCode != 200) {
+                throw StateError('Сървърът не потвърди успешна връзка.');
+              }
+              final body = jsonDecode(response.body);
+              if (body is! Map || body['code'] != 200) {
+                throw StateError(
+                  'Адресът не върна валиден PocketBase health отговор.',
+                );
+              }
+            })().timeout(healthTimeout);
+          } finally {
+            if (healthClient == null) client.close();
+          }
+          final prefs = preferences ?? await SharedPreferences.getInstance();
+          final previous = prefs.getString(serverUrlPreferenceKey);
+          try {
+            if (!await prefs.setString(serverUrlPreferenceKey, newUrl)) {
+              throw StateError('Адресът на сървъра не можа да бъде запазен.');
+            }
+          } catch (error, stack) {
+            // Legacy SharedPreferences optimistically changes its memory cache
+            // before the platform write completes. Restore that value as well.
+            final restored = previous == null
+                ? await prefs.remove(serverUrlPreferenceKey)
+                : await prefs.setString(serverUrlPreferenceKey, previous);
+            if (!restored) {
+              throw StateError(
+                'Записът на настройката не е потвърден. Активната връзка и сесията не са променени.',
+              );
+            }
+            Error.throwWithStackTrace(error, stack);
+          }
+          _activateServerUrl(newUrl);
+        });
+    _serverUpdate = operation;
+    try {
+      await operation;
+    } finally {
+      if (identical(_serverUpdate, operation)) _serverUpdate = null;
+    }
+  }
+
+  static void _activateServerUrl(String url) {
+    final current = Uri.parse(pb.baseURL), next = Uri.parse(url);
+    if (current.scheme != next.scheme ||
+        current.host != next.host ||
+        current.port != next.port) {
       pb.authStore.clear();
-      pb = PocketBase(newUrl);
+      pb = PocketBase(url);
+    } else {
+      pb.baseURL = url;
     }
   }
 

@@ -17,6 +17,7 @@ def main():
     assert version.endswith('version 0.40.4'),version
     base=ROOT/'build/backend-v2/runs';base.mkdir(parents=True,exist_ok=True)
     work=pathlib.Path(tempfile.mkdtemp(prefix='v2-',dir=base));data=work/'pb_data';migrations=work/'pb_migrations';migrations.mkdir()
+    request_temp=work/'request-temp';request_temp.mkdir()
     schema=json.loads((BACKEND/'test/fixtures/v1_schema.json').read_text(encoding='utf-8-sig'))
     seed='''migrate(app=>{if($os.getenv('STORE_V2_TEST_SEED')!=='LOCAL_FIXTURES_ONLY')throw new Error('Test fixtures only');
 app.importCollections(SCHEMA,false);
@@ -32,11 +33,26 @@ put('stock_movements',{id:'mov000000000001',batch:'bat000000000001',type:'receiv
 });'''.replace('SCHEMA',json.dumps(schema,ensure_ascii=False)).replace('PASS',json.dumps(PASSWORD))
     (migrations/'1700000000_test_fixture.js').write_text(seed,encoding='utf-8')
     env=os.environ.copy();env.update(STORE_V2_TEST_SEED='LOCAL_FIXTURES_ONLY',STORE_V2_ACTIVATE='I_HAVE_BACKUP_AND_TESTS',STORE_FINALIZE_V2_ENABLED='approved')
+    env.update(TMP=str(request_temp),TEMP=str(request_temp),TMPDIR=str(request_temp))
     hooks=work/'pb_hooks';shutil.copytree(BACKEND/'pb_hooks',hooks)
     if args.catalog:
         for source in (BACKEND/'catalog_v3/pb_hooks').rglob('*.js'):
             target=hooks/source.relative_to(BACKEND/'catalog_v3/pb_hooks');target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
         env['STORE_CATALOG_DELIVERY_FINALIZE_ENABLED']='approved';env['STORE_CATALOG_V3_ENABLED']='approved';env['STORE_CATALOG_V3_ACTIVATE']='I_HAVE_BACKUP_AND_TESTS';env['STORE_OCR_URL']='http://127.0.0.1:8765/ocr';env['STORE_OCR_PROVIDER']='paddle-v5'
+        # A fixed 8765 may belong to another local service. Change only the
+        # disposable hook copy, never the deployed URL allowlist.
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1',0));ocr_port=listener.getsockname()[1]
+        proxy=hooks/'lib/paddle_proxy.js'
+        proxy.write_text(proxy.read_text(encoding='utf-8').replace(
+            'http://127.0.0.1:8765/ocr',f'http://127.0.0.1:{ocr_port}/ocr').replace(
+            'timeout:195','timeout:1'),encoding='utf-8')
+        env['STORE_OCR_URL']=f'http://127.0.0.1:{ocr_port}/ocr'
+        baseline=BACKEND/'test/fixtures/ocr_proxy_production_b.js'
+        assert hashlib.sha256(baseline.read_bytes()).hexdigest()=='866431f0fc9a7a00e97f26eb4f1c88dc1ea4286cc41d2eb1e68dc114c253c84c'
+        (hooks/'lib/ocr_proxy_production_b.js').write_text(baseline.read_text(encoding='utf-8').replace(
+            'http://127.0.0.1:8765/ocr',f'http://127.0.0.1:{ocr_port}/ocr').replace('timeout:195','timeout:1'),encoding='utf-8')
+        (hooks/'test_ocr_baseline.pb.js').write_text("routerAdd('POST','/api/test/ocr/production-b',e=>require(__hooks+'/lib/ocr_proxy_production_b.js').recognize(e),$apis.requireAuth('employees'),$apis.bodyLimit(12587008));",encoding='utf-8')
     (hooks/'test_fault.pb.js').write_text("onRecordCreateExecute(e=>{if($os.getenv('STORE_V2_TEST_FAULTS')==='LOCAL_ONLY' && e.record.getFloat('quantity')===13)throw new Error('TEST_ONLY_ROLLBACK');return e.next();},'stock_movements');\nonRecordDeleteExecute(e=>{if($os.getenv('STORE_V2_TEST_FAULTS')==='LOCAL_ONLY' && e.record.getString('lot_number')==='TEST_DELETE_ROLLBACK')throw new Error('TEST_ONLY_DELETE_ROLLBACK');return e.next();},'batches');",encoding='utf-8')
     shutil.copy2(BACKEND/'test/fixtures/capability_fault.pb.js',hooks/'test_capability_fault.pb.js')
     env['STORE_V2_TEST_FAULTS']='LOCAL_ONLY'
@@ -133,7 +149,7 @@ put('stock_movements',{id:'mov000000000001',batch:'bat000000000001',type:'receiv
             execute_confirmed_tests(api,admin,owner)
         if args.catalog:
             from test_ocr_proxy import execute_ocr_proxy_tests
-            execute_ocr_proxy_tests(api,owner,work,url)
+            execute_ocr_proxy_tests(api,owner,work,url,ocr_port,admin)
 
         if args.flutter:
             flutter=shutil.which('flutter')

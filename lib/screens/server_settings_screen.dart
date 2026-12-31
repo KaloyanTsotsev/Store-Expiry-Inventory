@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import '../services/pocketbase_service.dart';
 
 class ServerSettingsScreen extends StatefulWidget {
-  const ServerSettingsScreen({super.key});
+  const ServerSettingsScreen({super.key, this.saveServerUrl});
+  final Future<void> Function(String)? saveServerUrl;
 
   @override
   State<ServerSettingsScreen> createState() => _ServerSettingsScreenState();
@@ -33,7 +34,9 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
     });
 
     try {
-      await PocketBaseService.saveServerUrl(urlController.text);
+      await (widget.saveServerUrl ?? PocketBaseService.saveServerUrl)(
+        urlController.text,
+      );
 
       if (!mounted) return;
 
@@ -41,11 +44,12 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
         urlController.text = PocketBaseService.pb.baseURL;
         successMessage = 'Връзката е успешна. Адресът на сървъра е запазен.';
       });
-    } catch (error) {
+    } catch (error, stack) {
+      PocketBaseService.logServerSettingsError(error, stack);
       if (!mounted) return;
 
       setState(() {
-        errorMessage = 'Неуспешна проверка или запис: $error';
+        errorMessage = PocketBaseService.serverSettingsErrorMessage(error);
       });
     } finally {
       if (mounted) {

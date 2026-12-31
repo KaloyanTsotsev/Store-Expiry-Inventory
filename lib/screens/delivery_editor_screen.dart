@@ -11,6 +11,7 @@ import '../services/draft_repository.dart';
 import '../services/ocr_service.dart';
 import '../services/paddle_document_adapter.dart';
 import '../services/ocr_pipeline.dart';
+import '../services/ocr_timing.dart';
 import '../services/pocketbase_service.dart';
 import '../services/page_capture_service.dart';
 import '../widgets/document_photo.dart';
@@ -253,9 +254,14 @@ class _DeliveryEditorScreenState extends State<DeliveryEditorScreen> {
                 'Разпознаване на страница ${draft.pages.indexOf(page) + 1}…',
           );
         }
+        OcrTiming? displayTiming;
         try {
-          final data = await (widget.engine ?? const ServerOcrEngine())
-              .recognize(page.imagePath);
+          final timing = OcrTiming();
+          final engine = widget.engine ?? const ServerOcrEngine();
+          final data = engine is ServerOcrEngine
+              ? await engine.recognizeMeasured(page.imagePath, timing)
+              : await engine.recognize(page.imagePath);
+          final parseClock = Stopwatch()..start();
           final parsed = parser.parse(data);
           page.words = [];
           parser.applyPageEvidence(page, data);
@@ -271,10 +277,19 @@ class _DeliveryEditorScreenState extends State<DeliveryEditorScreen> {
           page.layoutNote = parsed.note;
           page.recognized = true;
           page.error = null;
+          timing.values['response_adapter_us'] = parseClock.elapsedMicroseconds;
+          displayTiming = timing;
         } catch (e) {
           page.error = e.toString();
         }
         if (!await _save()) return;
+        final completed = displayTiming;
+        if (completed != null && mounted) {
+          setState(() {});
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) completed.emit('products_displayed');
+          });
+        }
       }
     } finally {
       if (mounted) setState(() => busy = false);

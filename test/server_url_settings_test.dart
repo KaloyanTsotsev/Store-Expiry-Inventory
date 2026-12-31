@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:expiry_tracker/screens/server_settings_screen.dart';
 import 'package:expiry_tracker/services/pocketbase_service.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -33,6 +34,53 @@ class _FailingPreferences extends Fake implements SharedPreferences {
 }
 
 void main() {
+  test('Platform and connectivity errors are short Bulgarian messages without native diagnostics', () {
+    for (final error in [
+      PlatformException(
+        code: 'native_error',
+        message:
+            'java.lang.NoSuchMethodError SharedPreferencesApiRegistrar.getAll',
+      ),
+      TimeoutException('network timeout'),
+      const SocketException('test network offline'),
+    ]) {
+      final message = PocketBaseService.serverSettingsErrorMessage(error);
+      expect(message.length, lessThan(150));
+      expect(message, isNot(contains('java.lang')));
+      expect(message, isNot(contains('PlatformException')));
+      expect(message, isNot(contains('getAll')));
+    }
+  });
+  testWidgets(
+    'Native plugin error shows friendly text and keeps settings editable',
+    (tester) async {
+      final previous = PocketBaseService.pb;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ServerSettingsScreen(
+            saveServerUrl: (_) async {
+              throw PlatformException(
+                code: 'native_error',
+                message: 'java.lang.NoSuchMethodError SharedPreferencesApiRegistrar.getAll',
+              );
+            },
+          ),
+        ),
+      );
+      await tester.ensureVisible(find.text('Провери и запази'));
+      await tester.tap(find.text('Провери и запази'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Настройките не могат да бъдат записани'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('java.lang'), findsNothing);
+      expect(find.textContaining('Връзката е успешна'), findsNothing);
+      expect(PocketBaseService.pb, same(previous));
+      expect(tester.widget<TextField>(find.byType(TextField)).enabled, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
   late PocketBase original;
   setUp(() {
     original = PocketBaseService.pb;
@@ -101,6 +149,7 @@ void main() {
   for (final entry in {
     '192.168.100.46': oldUrl,
     oldUrl: oldUrl,
+    'http://100.64.12.34:8090': 'http://100.64.12.34:8090',
     funnel: funnel,
     '$funnel:8443': '$funnel:8443',
     '$funnel:443': '$funnel:443',

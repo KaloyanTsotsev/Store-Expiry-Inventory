@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:pocketbase/pocketbase.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,10 +13,31 @@ import '../models/expiry_batch.dart';
 class PocketBaseService {
   static const String defaultServerUrl = String.fromEnvironment(
     'POCKETBASE_URL',
-    defaultValue: 'http://192.168.100.46:8090',
+    defaultValue: 'https://oneplus-enchilada.tailb36676.ts.net',
   );
 
   static PocketBase pb = PocketBase(defaultServerUrl);
+
+  static String serverSettingsErrorMessage(Object error) {
+    if (error is PlatformException || error is MissingPluginException) {
+      return 'Настройките не могат да бъдат записани. Обновете приложението и опитайте отново.';
+    }
+    if (error is TimeoutException) {
+      return 'Сървърът не отговори навреме. Проверете връзката и опитайте отново.';
+    }
+    if (error is SocketException || error is http.ClientException) {
+      return 'Няма връзка със сървъра. Проверете адреса, мрежата и Tailscale.';
+    }
+    return 'Неуспешна проверка или запис. Проверете адреса и опитайте отново.';
+  }
+
+  static void logServerSettingsError(Object error, StackTrace stack) {
+    // Native plugin diagnostics belong in adb logcat, never in the form.
+    // No credentials or auth headers are passed to the health-check client.
+    debugPrint('storeflow.server_settings: $error');
+    debugPrintStack(stackTrace: stack);
+  }
+
   static const serverUrlPreferenceKey = 'pocketbase_server_url';
   static Future<void>? _serverUpdate;
 

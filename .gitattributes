@@ -1,0 +1,2 @@
+# Keep the audited production-B oracle byte-exact (including CRLF).
+/backend/test/fixtures/ocr_proxy_production_b.js -text

@@ -53,3 +53,6 @@ tool/ocr_benchmark/models/
 tool/ocr_benchmark/*.traineddata
 
 # Markdown dispatcher credentials and its separate local delivery ledger.
+
+# Local native verification APKs, emulator data and diagnostic logs.
+/artifacts/shared-preferences-fix/
